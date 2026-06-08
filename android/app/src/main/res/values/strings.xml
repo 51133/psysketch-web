@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">HandwritingApp</string>
+    <string name="title_activity_main">HandwritingApp</string>
+    <string name="package_name">com.yourname.handwriting</string>
+    <string name="custom_url_scheme">com.yourname.handwriting</string>
+</resources>

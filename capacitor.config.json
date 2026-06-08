@@ -1,0 +1,13 @@
+{
+  "appId": "com.yourname.handwriting",
+  "appName": "HandwritingApp",
+  "bundledWebRuntime": false,
+  "npmClient": "npm",
+  "webDir": "dist",
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 0
+    }
+  },
+  "cordova": {}
+}

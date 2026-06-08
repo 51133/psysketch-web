@@ -1,0 +1,14 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html, body, #app {
+  height: 100%;
+  width: 100%;
+  overflow: hidden; /* 禁止出现滚动条 */
+  overscroll-behavior: none; /* 禁止 iOS 下拉回弹 */
+  touch-action: none; /* 禁止浏览器默认手势 */
+  user-select: none; /* 禁止长按选中文本 */
+  background-color: #f3f4f6; /* 护眼灰背景 */
+  font-family: sans-serif;
+}
