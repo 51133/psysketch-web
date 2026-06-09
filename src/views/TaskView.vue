@@ -2,8 +2,8 @@
 import { ref, onMounted, computed, watch, nextTick, onUnmounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { useDataStore } from '../stores/dataStore';
-import { CheckCircle2, RotateCcw, PenTool, LayoutTemplate, ArrowRight, Bluetooth, BluetoothSearching, BluetoothConnected, WifiOff, Timer, Fingerprint, Play } from 'lucide-vue-next';
-import { resamplePath } from "../utils/sampling";
+import { CheckCircle2, RotateCcw, PenTool, LayoutTemplate, ArrowRight, Bluetooth, BluetoothSearching, BluetoothConnected, WifiOff, Timer, Fingerprint, Play, FastForward } from 'lucide-vue-next';
+import { resamplePath } from "../utils/sampling"; // 保留引入避免误删其他依赖，但实际逻辑中不再使用
 import { penBle, type PenSensorFrame, type PenConnectionState } from '../services/penBleService';
 
 import stimulusImg from '../assets/mdd-sad-pic.jpg';
@@ -15,11 +15,14 @@ const canvasRef = ref<HTMLCanvasElement | null>(null);
 const points = ref<any[]>([]);
 let ctx: CanvasRenderingContext2D | null = null;
 
+// 【核心修改】：用 JS 变量存储光标，彻底避开 Vite 的 CSS 压缩问题
+const dotCursor = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12'%3E%3Ccircle cx='6' cy='6' r='3.5' fill='black' opacity='0.7'/%3E%3C/svg%3E") 6 6, crosshair`;
+
 const taskPhase = ref<'ready' | 'stimulus' | 'writing' | 'pen-collect'>('ready');
 const currentTrial = ref(1);
 
 // ===== 智能笔 BLE =====
-const penState = ref<PenConnectionState>(penBle.state); // 修复状态同步问题
+const penState = ref<PenConnectionState>(penBle.state);
 const penFrames = ref<PenSensorFrame[]>([]);
 const penFrameCount = ref(0);
 const penDeviceName = ref('');
@@ -120,7 +123,11 @@ const nextTask = async () => {
   if (taskPhase.value === 'writing' && points.value.length < 5) return alert('请至少记录一些书写轨迹再继续');
   if (currentTask.value && taskPhase.value === 'writing') {
     const taskId = currentTask.value!.trials > 1 ? `${currentTask.value!.id}_Trial${currentTrial.value}` : currentTask.value!.id;
-    store.saveDrawing(taskId, resamplePath(points.value, 100)); snapshotPenData(taskId);
+    
+    // 【核心修改】：删除了 resamplePath，现在保存的是原汁原味的原生坐标和绝对时间戳点集
+    store.saveDrawing(taskId, points.value); 
+    
+    snapshotPenData(taskId);
   }
   points.value = [];
   if (currentTrial.value < currentTask.value!.trials) { currentTrial.value++; clearCanvas(); } 
@@ -136,6 +143,20 @@ const finishPenTask = async () => {
 const moveToNextTask = () => {
   if (currentTaskIndex.value < tasks.length - 1) currentTaskIndex.value++;
   else { store.exportAllData(); alert('全部任务完成，数据已记录！'); router.push('/'); }
+};
+
+// 【核心修改】：全局强制跳过功能
+const forceSkip = async () => {
+  if (taskPhase.value === 'stimulus' && currentTask.value?.stimulusType === 'image') {
+    clearInterval(stimulusTimerInterval);
+    enterWritingPhase();
+  } else if (taskPhase.value === 'stimulus' && currentTask.value?.stimulusType === 'video') {
+    videoEnded.value = true;
+  } else if (taskPhase.value === 'pen-collect') {
+    clearInterval(penTaskTimer);
+    clearInterval(penPressCycleTimer);
+    await finishPenTask(); 
+  }
 };
 
 const startPenTaskTimer = () => {
@@ -269,6 +290,13 @@ const clearCanvas = () => {
 
 <template>
   <div class="relative h-full w-full bg-white overflow-hidden flex flex-col">
+    <button
+      v-if="taskPhase === 'stimulus' || taskPhase === 'pen-collect'"
+      @click="forceSkip"
+      class="absolute top-6 right-6 z-[100] px-4 py-2.5 bg-black/40 hover:bg-black/70 text-white font-bold text-sm rounded-full backdrop-blur border border-white/20 transition-all duration-200 flex items-center gap-2 cursor-pointer shadow-2xl hover:scale-105 active:scale-95"
+    >
+      <FastForward class="w-4 h-4" /> 快速跳过测试
+    </button>
     <div class="w-full px-6 py-4 flex items-center justify-between z-30 bg-white/90 backdrop-blur border-b border-slate-200 shadow-sm shrink-0">
       <div class="flex items-center gap-4">
         <div class="relative flex items-center justify-center">
@@ -425,7 +453,7 @@ const clearCanvas = () => {
           </div>
         </div>
         <div class="flex-1 relative h-full bg-white">
-          <canvas ref="canvasRef" class="block cursor-crosshair touch-none w-full h-full" @pointerdown="startDraw" @pointermove="handleDraw"></canvas>
+          <canvas ref="canvasRef" :style="{ cursor: dotCursor }" class="block touch-none w-full h-full" @pointerdown="startDraw" @pointermove="handleDraw"></canvas>
         </div>
       </template>
     </div>
