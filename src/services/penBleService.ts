@@ -41,7 +41,8 @@ function buildStartStopFrame(start: boolean): Uint8Array {
 function parseDataFrame(view: DataView, byteOffset: number = 0): PenSensorFrame {
   const off = byteOffset
   return {
-    timestamp: Date.now(), // 【修复1】恢复绝对时间戳
+    // 【核心修改】：彻底抛弃 Date.now()，与画板 rawEvent.timeStamp 统一采用单调高精度时间轴
+    timestamp: performance.now(), 
     pr1: view.getFloat32(off, false),
     pr2: view.getFloat32(off + 4, false),
     pr3: view.getFloat32(off + 8, false),

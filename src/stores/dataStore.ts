@@ -6,15 +6,16 @@ export const useDataStore = defineStore('data', () => {
   const phq9Score = ref(0);
   const dassScores = ref<{ D: number; A: number; S: number }>({ D: 0, A: 0, S: 0 });
   const drawings = ref<any[]>([]);
-  const penDataMap = ref<Record<string, any[]>>({});
+  // 结构优化：同时包裹智能笔数据与其对应的关卡公共零点
+  const penDataMap = ref<Record<string, { frames: any[], startTime: number }>>({});
 
-  function saveDrawing(taskId: string, points: any[]) {
-    drawings.value.push({ task: taskId, data: points, time: Date.now() });
+  function saveDrawing(taskId: string, points: any[], startTime: number) {
+    drawings.value.push({ task: taskId, data: points, startTime: startTime });
   }
 
-  function savePenData(taskId: string, frames: any[]) {
+  function savePenData(taskId: string, frames: any[], startTime: number) {
     console.log(`[Store] 成功保存任务 ${taskId} 的智能笔数据，共 ${frames.length} 帧！`);
-    penDataMap.value[taskId] = frames;
+    penDataMap.value[taskId] = { frames, startTime };
   }
 
   function getPhq9Severity(score: number): string {
@@ -25,30 +26,47 @@ export const useDataStore = defineStore('data', () => {
     return 'Severe';
   }
 
-  // 【核心机制】：把所有数据拼接成一个字符串，只下载1次！
+  function formatSystemTime(msTimestamp: number): string {
+    const d = new Date(msTimestamp);
+    const yyyy = d.getFullYear();
+    const MM = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    const ss = String(d.getSeconds()).padStart(2, '0');
+    const mll = String(Math.floor(msTimestamp % 1000)).padStart(3, '0');
+    return `${yyyy}-${MM}-${dd} ${hh}:${mm}:${ss}.${mll}`;
+  }
+
+  function formatRelativeTime(ms: number): string {
+    const totalSecs = Math.floor(ms / 1000);
+    const mins = String(Math.floor(totalSecs / 60)).padStart(2, '0');
+    const secs = String(totalSecs % 60).padStart(2, '0');
+    const mll = String(Math.floor(ms % 1000)).padStart(3, '0');
+    return `${mins}:${secs}.${mll}`;
+  }
+
   function exportAllData() {
     if (drawings.value.length === 0 && Object.keys(penDataMap.value).length === 0) {
       return alert("数据为空，请先完成实验！");
     }
 
-    const timeOffset = Date.now() - performance.now(); // 计算时间锚点
+    const timeOffset = Date.now() - performance.now(); 
     const today = new Date();
     const dateStr = `${today.getFullYear()}${String(today.getMonth() + 1).padStart(2, '0')}${String(today.getDate()).padStart(2, '0')}`;
 
     let megaCsv = ""; 
     
-    // ================= 1. 画板原生数据 =================
+    // ================= 1. 平板绘图数据 =================
     if (drawings.value.length > 0) {
       megaCsv += "=============== 平板绘图数据 (Canvas Drawings) ===============\n";
-      // 【修改】：统一表现形式，输出绝对时间(ms)和相对时间(ms)
-      megaCsv += "任务ID,序号,绝对时间戳(ms),相对时间戳(ms),X,Y,压力,倾角\n";
+      megaCsv += "任务ID,序号,绝对时间戳(ms),相对时间轴(ms),系统标准时间,相对秒表时间,X,Y,压力,倾角\n";
       drawings.value.forEach((record) => {
         if (record.data.length === 0) return;
-        const t0 = record.data[0]!.t; // 获取第一笔的时间作为0点
         record.data.forEach((p: any, i: number) => {
-          const absTime = Math.round(timeOffset + p.t); // 统一为13位绝对时间
-          const relTime = Math.round(p.t - t0);         // 统一为从0开始的相对时间
-          megaCsv += `${record.task},${i + 1},${absTime},${relTime},${p.x},${p.y},${p.p?.toFixed(4) || 0},${p.tilt || 0}\n`;
+          const absTime = timeOffset + p.t; 
+          const relTime = p.t - record.startTime; // 核心修复：统一减去该任务关卡的全局零点         
+          megaCsv += `${record.task},${i + 1},${absTime.toFixed(2)},${relTime.toFixed(2)},"${formatSystemTime(absTime)}","${formatRelativeTime(relTime)}",${p.x},${p.y},${p.p?.toFixed(4) || 0},${p.tilt || 0}\n`;
         });
       });
       megaCsv += "\n\n";
@@ -58,18 +76,16 @@ export const useDataStore = defineStore('data', () => {
     const penTaskIds = Object.keys(penDataMap.value);
     if (penTaskIds.length > 0) {
       megaCsv += "=============== 智能笔传感器数据 (Smart Pen BLE) ===============\n";
-      // 【修改】：和画板列名完全对应，也是绝对时间和相对时间
-      megaCsv += "任务ID,序号,绝对时间戳(ms),相对时间戳(ms),PR1(V),PR2(V),PR3(V),PE1(V),PE2(V),PE3(V),角度X(°),角度Y(°),角度Z(°),加速度X,加速度Y,加速度Z\n";
+      megaCsv += "任务ID,序号,绝对时间戳(ms),相对时间轴(ms),系统标准时间,相对秒表时间,PR1(V),PR2(V),PR3(V),PE1(V),PE2(V),PE3(V),角度X(°),角度Y(°),角度Z(°),加速度X,加速度Y,加速度Z\n";
       
       penTaskIds.forEach(taskId => {
-        const frames = penDataMap.value[taskId];
-        if (!frames || frames.length === 0) return;
+        const item = penDataMap.value[taskId];
+        if (!item || !item.frames || item.frames.length === 0) return;
         
-        const t0 = frames[0].timestamp; // 获取第一帧时间作为0点
-        frames.forEach((f: any, i: number) => {
-          const absTime = f.timestamp;         // 本身就是绝对时间
-          const relTime = absTime - t0;        // 计算相对时间
-          megaCsv += `${taskId},${i + 1},${absTime},${relTime},${f.pr1.toFixed(4)},${f.pr2.toFixed(4)},${f.pr3.toFixed(4)},${f.pe1.toFixed(4)},${f.pe2.toFixed(4)},${f.pe3.toFixed(4)},${f.angleX.toFixed(2)},${f.angleY.toFixed(2)},${f.angleZ.toFixed(2)},${f.accelX.toFixed(2)},${f.accelY.toFixed(2)},${f.accelZ.toFixed(2)}\n`;
+        item.frames.forEach((f: any, i: number) => {
+          const absTime = timeOffset + f.timestamp; // 单调时钟完美还原挂钟绝对时间轴         
+          const relTime = f.timestamp - item.startTime; // 核心修复：减去与画板一模一样的关卡零点      
+          megaCsv += `${taskId},${i + 1},${absTime.toFixed(2)},${relTime.toFixed(2)},"${formatSystemTime(absTime)}","${formatRelativeTime(relTime)}",${f.pr1.toFixed(4)},${f.pr2.toFixed(4)},${f.pr3.toFixed(4)},${f.pe1.toFixed(4)},${f.pe2.toFixed(4)},${f.pe3.toFixed(4)},${f.angleX.toFixed(2)},${f.angleY.toFixed(2)},${f.angleZ.toFixed(2)},${f.accelX.toFixed(2)},${f.accelY.toFixed(2)},${f.accelZ.toFixed(2)}\n`;
         });
       });
       megaCsv += "\n\n";
@@ -80,9 +96,9 @@ export const useDataStore = defineStore('data', () => {
     megaCsv += "受试者编号,量表,总分,严重程度\n";
     megaCsv += `${subjectId.value || 'Subject'},PHQ-9,${phq9Score.value},${getPhq9Severity(phq9Score.value)}\n`;
 
-    const fileName = `${subjectId.value || 'Subject'}_RawData_${dateStr}.csv`;
+    const fileName = `${subjectId.value || 'Subject'}_PerfectAlignedData_${dateStr}.csv`;
     downloadFile(megaCsv, fileName);
-    setTimeout(() => { alert("实验圆满完成！原生数据已导出！"); }, 300);
+    setTimeout(() => { alert("实验完成！多模态绝对时序同源数据已成功导出！"); }, 300);
   }
 
   function downloadFile(content: string, filename: string) {
