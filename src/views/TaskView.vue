@@ -5,7 +5,6 @@ import { useDataStore } from '../stores/dataStore';
 import { CheckCircle2, RotateCcw, PenTool, LayoutTemplate, ArrowRight, Bluetooth, BluetoothSearching, BluetoothConnected, WifiOff, Timer, Fingerprint, Play, FastForward, Activity } from 'lucide-vue-next';
 import { penBle, type PenSensorFrame, type PenConnectionState } from '../services/penBleService';
 
-import stimulusImg from '../assets/mdd-sad-pic.jpg';
 import stimulusVideo from '../assets/mdd-sad-video.mp4';
 
 const router = useRouter();
@@ -19,8 +18,6 @@ let cursorCtx: CanvasRenderingContext2D | null = null;
 
 const taskPhase = ref<'ready' | 'stimulus' | 'writing' | 'pen-collect'>('ready');
 const currentTrial = ref(1);
-
-// 【核心修改1】：每一关全局唯一的时间零点锚点
 const currentTaskStartTime = ref(0); 
 
 // ===== 智能笔 BLE =====
@@ -31,14 +28,20 @@ const penDeviceName = ref('');
 const latestFrame = ref<PenSensorFrame | null>(null);
 const penCollectionActive = ref(false);
 
-const stimulusCountdown = ref(0);
-let stimulusTimerInterval: any = null;
 const videoEnded = ref(false);
 const penTaskCountdown = ref(0);
 let penTaskTimer: any = null;
 const penPressPhase = ref<'press' | 'relax'>('press');
 let penPressCycleTimer: any = null;
 
+// 动态螺旋线动画
+let animFrameId = 0;
+let isWritingPhase = false;
+let mouseX = -100;
+let mouseY = -100;
+let dynamicTaskStartTime = 0;
+
+// 【任务更新】：修改了自由螺旋线的描述，加入了边界停止提示
 const tasks = [
   { id: 'P0A', name: '传感器: 震颤测试', desc: '请用惯用手握住智能笔，手臂悬空，保持笔尖朝下，尽量保持静止不动。测试时长 10 秒。', type: 'pen-collect', guide: 'pen-tremor', trials: 1, duration: 10 },
   { id: 'P0B', name: '传感器: 指压测试', desc: '请用惯用手正常握住智能笔。听到"用力"时使劲握紧笔杆，听到"放松"时完全松开。', type: 'pen-collect', guide: 'pen-press', trials: 1, duration: 12 },
@@ -48,17 +51,17 @@ const tasks = [
   { id: 'T1B', name: '任务 1B: 连续签名', desc: '请在右侧的四个田字格内书写您的真实姓名。', type: 'writing', guide: 'signature', trials: 3 },
   
   { id: 'T2A', name: '任务 2A: 临摹螺旋线', desc: '请从中心开始，沿着浅灰色的轨迹，由内向外临摹螺旋线。', type: 'drawing', guide: 'spiral-trace', trials: 1 },
-  { id: 'T2B', name: '任务 2B: 自由绘制螺旋线', desc: '请从正中心的红点起笔，由内向外自由画出一个不断扩大的螺旋线（不需要参考线）。', type: 'drawing', guide: 'free-spiral', trials: 1 },
-  { id: 'T2C', name: '任务 2C: 交叉五边形', desc: '请模仿左侧的交叉五边形，在右侧空白处画出该图形。', type: 'drawing', guide: 'pentagon-copy', trials: 1 },
-  { id: 'T2D', name: '任务 2D: 顺时针连续画圆', desc: '请在右侧圆环内，【顺时针】方向尽可能快速平滑地连续画 5 圈。尽量不要碰到内外边界。', type: 'drawing', guide: 'bounded-circle-cw', trials: 1 },
-  { id: 'T2E', name: '任务 2E: 逆时针连续画圆', desc: '请在右侧圆环内，【逆时针】方向尽可能快速平滑地连续画 5 圈。尽量不要碰到内外边界。', type: 'drawing', guide: 'bounded-circle-ccw', trials: 1 },
-  { id: 'T2F', name: '任务 2F: 画钟测验', desc: '请画一个钟表的表盘，标出所有1-12的数字，并将指针画到11点10分。', type: 'drawing', guide: 'clock-draw', trials: 1 },
-  { id: 'T2G', name: '任务 2G: 连线测验 (TMT-A)', desc: '请用笔依次将右侧画板上的数字圈按 1、2、3... 到 10 的顺序连起来。请尽可能快速准确。', type: 'drawing', guide: 'tmt-a', trials: 1 },
-  { id: 'T2H', name: '任务 2H: 仿画房子', desc: '请模仿左侧的房子，在"作画区域"框内画一个大小相似的立体房子。', type: 'drawing', guide: 'house-copy', trials: 1 },
+  { id: 'T2B', name: '任务 2B: 自由绘制螺旋线', desc: '请从正中心的红点起笔，由内向外自由画出一个不断扩大的螺旋线，直到触及最外围的虚线边界为止。', type: 'drawing', guide: 'free-spiral', trials: 1 },
+  { id: 'T2C', name: '任务 2C: 动态螺旋线追踪', desc: '落笔后，画面中心会出现一个【蓝色的移动靶点】。请将笔尖尽量保持在移动的靶点内，跟随它由内向外移动。', type: 'drawing', guide: 'spiral-dynamic', trials: 1 },
+  { id: 'T2D', name: '任务 2D: 交叉五边形', desc: '请模仿左侧的交叉五边形，在右侧空白处尽可能准确地画出该图形，注意交叉重叠的部分。', type: 'drawing', guide: 'pentagon-copy', trials: 1 },
+  { id: 'T2E', name: '任务 2E: 顺时针连续画圆', desc: '请在右侧圆环内，【顺时针】方向尽可能快速平滑地连续画 5 圈。尽量不要碰到内外边界。', type: 'drawing', guide: 'bounded-circle-cw', trials: 1 },
+  { id: 'T2F', name: '任务 2F: 逆时针连续画圆', desc: '请在右侧圆环内，【逆时针】方向尽可能快速平滑地连续画 5 圈。尽量不要碰到内外边界。', type: 'drawing', guide: 'bounded-circle-ccw', trials: 1 },
+  { id: 'T2G', name: '任务 2G: 画钟测验', desc: '请在右侧预先画好的圆圈表盘内，标出所有1-12的数字，并将指针画到11点10分。', type: 'drawing', guide: 'clock-draw', trials: 1 },
+  { id: 'T2H', name: '任务 2H: 连线测验 (TMT-A)', desc: '请用笔依次将右侧画板上的数字圈按 1、2、3... 到 10 的顺序连起来。请尽可能快速准确。', type: 'drawing', guide: 'tmt-a', trials: 1 },
+  { id: 'T2I', name: '任务 2I: 仿画房子', desc: '请模仿左侧的房子，在"作画区域"框内画一个大小相似的立体房子。', type: 'drawing', guide: 'house-copy', trials: 1 },
   
   { id: 'T3A', name: '任务 3A: 短文抄写', desc: '请将下方句子抄写在右侧的田字格中：\n\n"今天天气非常晴朗，微风拂过湖面。"', type: 'writing', guide: 'chinese-copy', trials: 1 },
-  { id: 'T4A', name: '任务 4A: 图片激发书写', desc: '请观察图片5秒钟。图片消失后，在田字格内写下你的直观感受。', type: 'writing', guide: 'pic-desc', hasStimulus: true, stimulusType: 'image', trials: 1 },
-  { id: 'T4B', name: '任务 4B: 视频激发书写', desc: '请观看视频。结束后，在格子内抄写：\n\n"今天天气非常晴朗，微风拂过湖面。"', type: 'writing', guide: 'video-copy', hasStimulus: true, stimulusType: 'video', trials: 1 },
+  { id: 'T4A', name: '任务 4A: 视频激发书写', desc: '请观看视频。结束后，在格子内抄写：\n\n"今天天气非常晴朗，微风拂过湖面。"', type: 'writing', guide: 'video-copy', hasStimulus: true, stimulusType: 'video', trials: 1 },
 ];
 
 const currentTaskIndex = ref(0);
@@ -77,7 +80,7 @@ penBle.onStateChange((s) => { penState.value = s; });
 
 let expectedPenTime = 0;
 penBle.onFrame((frame) => {
-  const currentTs = frame.timestamp; // 这是修改后传入的 performance.now() 高精度时间了
+  const currentTs = frame.timestamp; 
   if (penFrames.value.length === 0) {
     expectedPenTime = currentTs; 
   } else {
@@ -97,7 +100,6 @@ async function stopPenCollection() {
   penCollectionActive.value = false; try { await penBle.stopCollection(); } catch {}
 }
 
-// 【核心修改2】：保存笔数据时连同公共时间锚点一并送入 store
 function snapshotPenData(taskId: string) {
   if (penFrames.value.length > 0) store.savePenData(taskId, [...penFrames.value], currentTaskStartTime.value);
   penFrames.value = []; penFrameCount.value = 0;
@@ -105,7 +107,7 @@ function snapshotPenData(taskId: string) {
 
 const initTask = async () => {
   points.value = [];
-  clearInterval(stimulusTimerInterval); clearInterval(penTaskTimer); clearInterval(penPressCycleTimer);
+  clearInterval(penTaskTimer); clearInterval(penPressCycleTimer);
   if (penCollectionActive.value || penState.value === 'connected') await stopPenCollection();
   taskPhase.value = 'ready';
 };
@@ -114,38 +116,38 @@ const startTask = async () => {
   const task = currentTask.value!;
   if (task.type === 'pen-collect') {
     taskPhase.value = 'pen-collect'; 
-    currentTaskStartTime.value = performance.now(); // 传感器测试一键同步零点
+    currentTaskStartTime.value = performance.now(); 
     await startPenCollection(); startPenTaskTimer();
   } else if (task.hasStimulus) {
     taskPhase.value = 'stimulus';
-    if (task.stimulusType === 'image') {
-      stimulusCountdown.value = 5;
-      stimulusTimerInterval = setInterval(() => {
-        stimulusCountdown.value--;
-        if (stimulusCountdown.value <= 0) { clearInterval(stimulusTimerInterval); enterWritingPhase(); }
-      }, 1000);
-    } else if (task.stimulusType === 'video') videoEnded.value = false;
+    if (task.stimulusType === 'video') videoEnded.value = false;
   } else enterWritingPhase();
 };
 
 const enterWritingPhase = async () => {
   taskPhase.value = 'writing';
-  currentTaskStartTime.value = performance.now(); // 【核心修改3】：书写启动的一瞬间，锁定一锤定音的时间绝对零点
+  isWritingPhase = true;
+  currentTaskStartTime.value = performance.now(); 
+  dynamicTaskStartTime = performance.now();
   if (penState.value === 'connected' && !penCollectionActive.value) await startPenCollection();
-  nextTick(() => initCanvas());
+  nextTick(() => {
+    initCanvas();
+    startRenderLoop();
+  });
 };
 
 const nextTask = async () => {
   if (taskPhase.value === 'writing' && points.value.length < 5) return alert('请至少记录一些书写轨迹再继续');
   if (currentTask.value && taskPhase.value === 'writing') {
     const taskId = currentTask.value!.trials > 1 ? `${currentTask.value!.id}_Trial${currentTrial.value}` : currentTask.value!.id;
-    store.saveDrawing(taskId, points.value, currentTaskStartTime.value); // 【核心传参】
+    store.saveDrawing(taskId, points.value, currentTaskStartTime.value); 
     snapshotPenData(taskId);
   }
   points.value = [];
   if (currentTrial.value < currentTask.value!.trials) { 
     currentTrial.value++; clearCanvas(); 
-    currentTaskStartTime.value = performance.now(); // 子轮次迭代时间轴归零
+    currentTaskStartTime.value = performance.now(); 
+    dynamicTaskStartTime = performance.now();
   } 
   else { await stopPenCollection(); moveToNextTask(); }
 };
@@ -155,14 +157,14 @@ const finishPenTask = async () => {
 };
 
 const moveToNextTask = () => {
+  isWritingPhase = false;
+  cancelAnimationFrame(animFrameId);
   if (currentTaskIndex.value < tasks.length - 1) currentTaskIndex.value++;
   else { store.exportAllData(); alert('全部任务完成，数据已记录！'); router.push('/'); }
 };
 
 const forceSkip = async () => {
-  if (taskPhase.value === 'stimulus' && currentTask.value?.stimulusType === 'image') {
-    clearInterval(stimulusTimerInterval); enterWritingPhase();
-  } else if (taskPhase.value === 'stimulus' && currentTask.value?.stimulusType === 'video') {
+  if (taskPhase.value === 'stimulus' && currentTask.value?.stimulusType === 'video') {
     videoEnded.value = true;
   } else if (taskPhase.value === 'pen-collect') {
     clearInterval(penTaskTimer); clearInterval(penPressCycleTimer); await finishPenTask(); 
@@ -189,7 +191,9 @@ const startPenTaskTimer = () => {
 
 onMounted(() => { initTask(); window.addEventListener('resize', initCanvas); });
 onUnmounted(async () => {
-  clearInterval(stimulusTimerInterval); clearInterval(penTaskTimer); clearInterval(penPressCycleTimer);
+  isWritingPhase = false;
+  cancelAnimationFrame(animFrameId);
+  clearInterval(penTaskTimer); clearInterval(penPressCycleTimer);
   window.removeEventListener('resize', initCanvas);
   if (penState.value === 'connected') await stopPenCollection();
 });
@@ -211,6 +215,7 @@ const drawTemplateBase = () => {
   const w = canvasRef.value.width, h = canvasRef.value.height;
   ctx.clearRect(0, 0, w, h); ctx.save();
   const guide = currentTask.value?.guide;
+  
   if (guide === 'llee') {
     const startY = h / 2 - 40;
     for (let i = 0; i < 4; i++) {
@@ -242,11 +247,35 @@ const drawTemplateBase = () => {
       i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
     }
     ctx.strokeStyle = '#e2e8f0'; ctx.lineCap = 'round'; ctx.lineWidth = 14; ctx.stroke();
+    
+  // 【重构】：自由螺旋线的软边界（最大限制圈）
   } else if (guide === 'free-spiral') {
     const centerX = w/2, centerY = h/2;
+    const maxRadius = Math.min(w, h) * 0.4; // 设定一个占屏幕80%大小的虚线边界
+    
+    // 绘制外围的“软边界”
+    ctx.beginPath(); ctx.arc(centerX, centerY, maxRadius, 0, Math.PI * 2);
+    ctx.strokeStyle = '#cbd5e1'; ctx.setLineDash([8, 8]); ctx.lineWidth = 2; ctx.stroke();
+    ctx.setLineDash([]);
+    
+    // 中心红点
     ctx.beginPath(); ctx.arc(centerX, centerY, 5, 0, Math.PI * 2); ctx.fillStyle = '#ef4444'; ctx.fill();
     ctx.font = '16px sans-serif'; ctx.fillStyle = '#94a3b8'; ctx.textAlign = 'center';
-    ctx.fillText('请从红点起笔，向外自由画螺旋线', centerX, centerY + 30);
+    ctx.fillText('请从红点起笔向外画，直到触及虚线边界时停止', centerX, centerY + maxRadius + 30);
+    
+  } else if (guide === 'spiral-dynamic') {
+    ctx.beginPath();
+    const centerX = w/2, centerY = h/2, gap = 60, turns = 3.5;
+    const b = gap / (2 * Math.PI), maxAngle = turns * 2 * Math.PI;
+    for (let i = 0; i <= 800; i++) {
+      const angle = (i / 800) * maxAngle, r = b * angle;
+      const x = centerX + r * Math.cos(angle), y = centerY + r * Math.sin(angle);
+      i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = '#e2e8f0'; ctx.lineCap = 'round'; ctx.lineWidth = 2; ctx.setLineDash([6, 6]); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.font = '16px sans-serif'; ctx.fillStyle = '#94a3b8'; ctx.textAlign = 'center';
+    ctx.fillText('准备好后请直接下笔，靶点将自动开始移动', centerX, h - 40);
   } else if (guide === 'bounded-circle-cw' || guide === 'bounded-circle-ccw') {
     const centerX = w/2, centerY = h/2, outerR = Math.min(w, h) * 0.35, innerR = Math.min(w, h) * 0.2;
     ctx.beginPath(); ctx.arc(centerX, centerY, outerR, 0, Math.PI * 2); ctx.strokeStyle = '#cbd5e1'; ctx.setLineDash([]); ctx.lineWidth = 3; ctx.stroke();
@@ -254,6 +283,13 @@ const drawTemplateBase = () => {
     const dirText = guide === 'bounded-circle-cw' ? '【 顺时针 】' : '【 逆时针 】';
     ctx.font = 'bold 22px sans-serif'; ctx.fillStyle = '#64748b'; ctx.textAlign = 'center';
     ctx.fillText(`请在此通道内 ${dirText} 连续画 5 圈`, centerX, centerY);
+  } else if (guide === 'clock-draw') {
+    const centerX = w/2, centerY = h/2;
+    const radius = Math.min(w, h) * 0.35; 
+    ctx.beginPath(); ctx.arc(centerX, centerY, radius, 0, Math.PI * 2);
+    ctx.strokeStyle = '#64748b'; ctx.setLineDash([]); ctx.lineWidth = 3; ctx.stroke();
+    ctx.font = '18px sans-serif'; ctx.fillStyle = '#94a3b8'; ctx.textAlign = 'center';
+    ctx.fillText('请在此圆圈内标出所有1-12的数字，并画出11:10的指针', centerX, centerY - radius - 30);
   } else if (guide === 'tmt-a') {
     const centerX = w/2, centerY = h/2; const scale = Math.min(w, h) * 0.35; 
     const dists = [
@@ -267,11 +303,12 @@ const drawTemplateBase = () => {
       ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 2; ctx.setLineDash([]); ctx.stroke();
       ctx.fillStyle = '#475569'; ctx.fillText((idx + 1).toString(), px, py);
     });
-  } else if (['house-copy', 'pentagon-copy', 'clock-draw'].includes(guide || '')) {
+  } else if (['house-copy', 'pentagon-copy'].includes(guide || '')) {
+    // 【五边形/房子的作画区域限制框】
     const s = Math.min(w * 0.4, h * 0.5), sx = w/2 - s/2, sy = h/2 - s/2;
     ctx.beginPath(); ctx.rect(sx, sy, s, s); ctx.strokeStyle = '#94a3b8'; ctx.setLineDash([5, 5]); ctx.lineWidth = 2; ctx.stroke();
     ctx.font = '16px sans-serif'; ctx.fillStyle = '#94a3b8'; ctx.textAlign = 'center'; ctx.fillText('请在此区域内作画', sx + s/2, sy + s - 20);
-  } else if (guide && ['chinese-copy', 'pic-desc', 'video-copy'].includes(guide)) {
+  } else if (guide && ['chinese-copy', 'video-copy'].includes(guide)) {
     const gridSize = 70, margin = 50;
     const cols = Math.floor((w - margin * 2) / gridSize), rows = Math.floor((h - margin * 2) / gridSize);
     const startX = (w - cols * gridSize) / 2, startY = (h - rows * gridSize) / 2; ctx.strokeStyle = '#cbd5e1';
@@ -286,18 +323,46 @@ const drawTemplateBase = () => {
   ctx.restore(); ctx.strokeStyle = '#1e293b'; ctx.lineWidth = 2.5; ctx.setLineDash([]);
 };
 
-const updateVirtualCursor = (x: number, y: number) => {
-  if (cursorCtx && cursorCanvasRef.value) {
-    cursorCtx.clearRect(0, 0, cursorCanvasRef.value.width, cursorCanvasRef.value.height);
-    cursorCtx.beginPath(); cursorCtx.arc(x, y, 2.5, 0, Math.PI * 2); cursorCtx.fillStyle = 'rgba(220, 38, 38, 0.8)'; cursorCtx.fill();
+const startRenderLoop = () => {
+  if (!isWritingPhase) return;
+  const canvas = cursorCanvasRef.value;
+  if (canvas && cursorCtx) {
+    cursorCtx.clearRect(0, 0, canvas.width, canvas.height);
+
+    if (currentTask.value?.guide === 'spiral-dynamic') {
+      let elapsed = performance.now() - dynamicTaskStartTime;
+      if (elapsed < 2000) { elapsed = 0; } else { elapsed -= 2000; }
+      
+      const duration = 15000;
+      const progress = Math.min(elapsed / duration, 1);
+      
+      const turns = 3.5, gap = 60, b = gap / (2 * Math.PI);
+      const maxAngle = turns * 2 * Math.PI;
+      const currentAngle = progress * maxAngle;
+      
+      const r = b * currentAngle;
+      const tx = canvas.width/2 + r * Math.cos(currentAngle);
+      const ty = canvas.height/2 + r * Math.sin(currentAngle);
+
+      cursorCtx.beginPath(); cursorCtx.arc(tx, ty, 14, 0, Math.PI * 2);
+      cursorCtx.fillStyle = 'rgba(59, 130, 246, 0.2)'; cursorCtx.fill();
+      cursorCtx.lineWidth = 2; cursorCtx.strokeStyle = 'rgba(59, 130, 246, 0.8)'; cursorCtx.stroke();
+      cursorCtx.beginPath(); cursorCtx.arc(tx, ty, 3, 0, Math.PI * 2);
+      cursorCtx.fillStyle = 'rgba(59, 130, 246, 1)'; cursorCtx.fill();
+    }
+
+    if (mouseX >= 0 && mouseY >= 0) {
+      cursorCtx.beginPath(); cursorCtx.arc(mouseX, mouseY, 2.5, 0, Math.PI * 2);
+      cursorCtx.fillStyle = 'rgba(220, 38, 38, 0.8)'; cursorCtx.fill();
+    }
   }
+  animFrameId = requestAnimationFrame(startRenderLoop);
 };
 
 const handleDraw = (e: PointerEvent) => {
   if (taskPhase.value !== 'writing') return;
   const canvasEl = canvasRef.value!; const rectEl = canvasEl.getBoundingClientRect();
-  const currentX = e.clientX - rectEl.left; const currentY = e.clientY - rectEl.top;
-  updateVirtualCursor(currentX, currentY);
+  mouseX = e.clientX - rectEl.left; mouseY = e.clientY - rectEl.top;
 
   const events = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
   events.forEach(rawEvent => {
@@ -315,13 +380,11 @@ const handleDraw = (e: PointerEvent) => {
 const startDraw = (e: PointerEvent) => {
   if (taskPhase.value !== 'writing') return;
   const rectEl = canvasRef.value!.getBoundingClientRect();
-  const x = e.clientX - rectEl.left, y = e.clientY - rectEl.top;
-  updateVirtualCursor(x, y); ctx?.beginPath(); ctx?.moveTo(x, y);
+  mouseX = e.clientX - rectEl.left; mouseY = e.clientY - rectEl.top;
+  ctx?.beginPath(); ctx?.moveTo(mouseX, mouseY);
 };
 
-const clearCursor = () => {
-  if (cursorCtx && cursorCanvasRef.value) cursorCtx.clearRect(0, 0, cursorCanvasRef.value.width, cursorCanvasRef.value.height);
-};
+const clearCursor = () => { mouseX = -100; mouseY = -100; };
 
 const clearCanvas = () => {
   if (!canvasRef.value || !ctx) return;
@@ -364,12 +427,23 @@ const clearCanvas = () => {
           <div class="flex items-center gap-2 text-slate-400 mb-6"><LayoutTemplate class="w-4 h-4" /><span class="text-xs font-bold tracking-widest uppercase">任务指导</span></div>
           <div class="p-6 bg-white rounded-xl border border-slate-200 w-full flex justify-center items-center mb-6 shadow-sm min-h-[180px]">
             <svg v-if="currentTask?.guide === 'llee'" width="160" height="80" viewBox="0 0 200 100" class="stroke-slate-800 fill-none stroke-2"><path d="M20,80 Q40,0 50,40 Q60,80 70,80 Q80,0 90,40 Q100,80 110,80 Q120,40 130,60 Q140,80 150,80" /><line x1="10" y1="20" x2="190" y2="20" class="stroke-slate-300 stroke-1"/><line x1="10" y1="50" x2="190" y2="50" class="stroke-slate-400 stroke-[1.5]" stroke-dasharray="4,4"/><line x1="10" y1="80" x2="190" y2="80" class="stroke-slate-300 stroke-1" /></svg>
-            <svg v-else-if="currentTask?.guide === 'pentagon-copy'" width="100" height="80" viewBox="0 0 160 120" class="stroke-slate-800 fill-none stroke-2"><polygon points="50,10 80,40 65,90 25,90 10,40" /><polygon points="75,20 105,50 90,100 50,100 35,50" /></svg>
+            
+            <svg v-else-if="currentTask?.guide === 'pentagon-copy'" width="120" height="80" viewBox="0 0 160 120" class="stroke-slate-800 fill-none stroke-2">
+              <polygon points="90,60 69,88 36,78 36,42 69,32" />
+              <polygon points="65,60 86,32 119,42 119,78 86,88" />
+            </svg>
+            
+            <svg v-else-if="currentTask?.guide === 'free-spiral'" width="100" height="100" viewBox="0 0 100 100" class="stroke-blue-500 fill-none stroke-2">
+              <circle cx="50" cy="50" r="45" class="stroke-slate-300 stroke-1" stroke-dasharray="4,4" />
+              <path d="M50,50 m0,-5 a5,5 0 1,1 0,10 a10,10 0 1,1 0,-20 a15,15 0 1,1 0,30 a20,20 0 1,1 0,-40" stroke-dasharray="4,4"/>
+              <circle cx="50" cy="50" r="4" fill="#ef4444" class="stroke-none"/>
+            </svg>
+
             <svg v-else-if="currentTask?.guide === 'bounded-circle-cw'" width="100" height="100" viewBox="0 0 100 100" class="stroke-slate-800 fill-none"><circle cx="50" cy="50" r="45" class="stroke-slate-300 stroke-2" /><circle cx="50" cy="50" r="25" class="stroke-slate-300 stroke-2" /><path d="M 50 15 A 35 35 0 0 1 85 50" class="stroke-blue-500 stroke-[1.5]" stroke-dasharray="4,4" /><polygon points="80,40 85,50 90,40" fill="#3b82f6" class="stroke-none" /></svg>
             <svg v-else-if="currentTask?.guide === 'bounded-circle-ccw'" width="100" height="100" viewBox="0 0 100 100" class="stroke-slate-800 fill-none"><circle cx="50" cy="50" r="45" class="stroke-slate-300 stroke-2" /><circle cx="50" cy="50" r="25" class="stroke-slate-300 stroke-2" /><path d="M 50 15 A 35 35 0 0 0 15 50" class="stroke-blue-500 stroke-[1.5]" stroke-dasharray="4,4" /><polygon points="10,40 15,50 20,40" fill="#3b82f6" class="stroke-none" /></svg>
-            <svg v-else-if="currentTask?.guide === 'clock-draw'" width="80" height="80" viewBox="0 0 100 100" class="stroke-slate-800 fill-none stroke-[1.5]"><circle cx="50" cy="50" r="40" class="stroke-slate-400" stroke-dasharray="4,4" /><circle cx="50" cy="50" r="3" class="fill-slate-800" /><line x1="50" y1="50" x2="35" y2="25" class="stroke-slate-800 stroke-2" /><line x1="50" y1="50" x2="70" y2="40" class="stroke-slate-800 stroke-2" /></svg>
+            <svg v-else-if="currentTask?.guide === 'clock-draw'" width="80" height="80" viewBox="0 0 100 100" class="stroke-slate-800 fill-none stroke-[1.5]"><circle cx="50" cy="50" r="40" class="stroke-slate-600" stroke-width="2" /><circle cx="50" cy="50" r="3" class="fill-slate-800" /><line x1="50" y1="50" x2="35" y2="25" class="stroke-slate-800 stroke-2" /><line x1="50" y1="50" x2="70" y2="40" class="stroke-slate-800 stroke-2" /><text x="50" y="22" font-size="10" class="fill-slate-600 stroke-none" text-anchor="middle">12</text><text x="80" y="54" font-size="10" class="fill-slate-600 stroke-none" text-anchor="middle">3</text></svg>
             <svg v-else-if="currentTask?.guide === 'house-copy'" width="140" height="140" viewBox="0 0 100 100" class="stroke-slate-800 fill-none stroke-2"><path d="M20,50 L50,20 L80,50 Z" /><path d="M50,20 L80,10 L100,30 L80,50" /><path d="M80,10 L50,20" /><rect x="20" y="50" width="60" height="40" /><path d="M80,50 L100,30 L100,70 L80,90 Z" /><rect x="42" y="70" width="16" height="20" /><rect x="30" y="58" width="10" height="10" /><rect x="60" y="58" width="10" height="10" /></svg>
-            <svg v-else-if="currentTask?.guide === 'free-spiral'" width="100" height="100" viewBox="0 0 100 100" class="stroke-blue-500 fill-none stroke-2"><path d="M50,50 m0,-5 a5,5 0 1,1 0,10 a10,10 0 1,1 0,-20 a15,15 0 1,1 0,30 a20,20 0 1,1 0,-40" stroke-dasharray="4,4"/><circle cx="50" cy="50" r="4" fill="#ef4444" class="stroke-none"/></svg>
+            <svg v-else-if="currentTask?.guide === 'spiral-dynamic'" width="100" height="100" viewBox="0 0 100 100" class="stroke-slate-400 fill-none stroke-1"><path d="M50,50 m0,-5 a5,5 0 1,1 0,10 a10,10 0 1,1 0,-20 a15,15 0 1,1 0,30 a20,20 0 1,1 0,-40" stroke-dasharray="2,2"/><circle cx="30" cy="50" r="8" class="stroke-blue-500 stroke-2"/><circle cx="30" cy="50" r="2" class="stroke-none fill-blue-500"/></svg>
             <svg v-else-if="currentTask?.guide === 'tmt-a'" width="100" height="100" viewBox="0 0 100 100" class="stroke-slate-800 fill-none stroke-2"><circle cx="30" cy="30" r="12"/><text x="30" y="35" font-size="12" class="fill-slate-800 stroke-none" text-anchor="middle">1</text><circle cx="70" cy="50" r="12"/><text x="70" y="55" font-size="12" class="fill-slate-800 stroke-none" text-anchor="middle">2</text><circle cx="40" cy="80" r="12"/><text x="40" y="85" font-size="12" class="fill-slate-800 stroke-none" text-anchor="middle">3</text><path d="M 40,36 L 62,45" class="stroke-blue-500 stroke-[1.5]" stroke-dasharray="4,4" /><path d="M 64,60 L 48,74" class="stroke-blue-500 stroke-[1.5]" stroke-dasharray="4,4" /></svg>
             <Activity v-else-if="currentTask?.guide === 'pen-sustained'" class="w-16 h-16 text-emerald-500" />
             <PenTool v-else-if="currentTask?.type === 'pen-collect'" class="w-20 h-20 text-blue-500" />
@@ -392,11 +466,6 @@ const clearCanvas = () => {
         </div>
       </template>
       <div v-if="taskPhase === 'stimulus'" class="absolute inset-0 bg-slate-900 z-40 flex flex-col items-center justify-center p-6">
-        <div v-if="currentTask?.stimulusType === 'image'" class="text-center flex flex-col items-center w-full h-full justify-center">
-          <img :src="stimulusImg" alt="情绪刺激图片" class="max-w-[90%] max-h-[60vh] object-contain rounded-xl shadow-[0_0_40px_rgba(0,0,0,0.5)] mb-8 border border-white/10" />
-          <p class="text-white/90 text-2xl tracking-widest font-bold mb-6">请仔细观察并感受画面</p>
-          <div class="w-24 h-24 rounded-full border-4 border-blue-500 flex items-center justify-center text-5xl font-bold text-white shadow-[0_0_30px_rgba(59,130,246,0.5)] bg-slate-900/50">{{ stimulusCountdown }}</div>
-        </div>
         <div v-if="currentTask?.stimulusType === 'video'" class="text-center w-full max-w-4xl flex flex-col items-center">
           <h3 class="text-white/80 text-xl tracking-widest mb-6">请完整观看以下视频材料</h3>
           <video controls autoplay controlsList="nodownload" class="w-full aspect-video bg-black rounded-xl border border-slate-700 shadow-2xl mb-8" @ended="videoEnded = true"><source :src="stimulusVideo" type="video/mp4" /></video>
@@ -455,18 +524,31 @@ const clearCanvas = () => {
           <div class="flex flex-col items-center gap-6">
             <div class="p-4 bg-white rounded-xl border border-slate-200 w-full flex justify-center min-h-[160px] items-center shadow-sm">
               <svg v-if="currentTask?.guide === 'llee'" width="120" height="60" viewBox="0 0 200 100" class="stroke-slate-800 fill-none stroke-2"><path d="M20,80 Q40,0 50,40 Q60,80 70,80 Q80,0 90,40 Q100,80 110,80 Q120,40 130,60 Q140,80 150,80" /><line x1="10" y1="20" x2="190" y2="20" class="stroke-slate-300 stroke-1"/><line x1="10" y1="50" x2="190" y2="50" class="stroke-slate-400 stroke-[1.5]" stroke-dasharray="4,4"/><line x1="10" y1="80" x2="190" y2="80" class="stroke-slate-300 stroke-1" /></svg>
-              <svg v-else-if="currentTask?.guide === 'pentagon-copy'" width="100" height="80" viewBox="0 0 160 120" class="stroke-slate-800 fill-none stroke-2"><polygon points="50,10 80,40 65,90 25,90 10,40" /><polygon points="75,20 105,50 90,100 50,100 35,50" /></svg>
+              
+              <svg v-else-if="currentTask?.guide === 'pentagon-copy'" width="100" height="80" viewBox="0 0 160 120" class="stroke-slate-800 fill-none stroke-2">
+                <polygon points="90,60 69,88 36,78 36,42 69,32" />
+                <polygon points="65,60 86,32 119,42 119,78 86,88" />
+              </svg>
+              
               <svg v-else-if="currentTask?.guide === 'bounded-circle-cw'" width="100" height="100" viewBox="0 0 100 100" class="stroke-slate-800 fill-none"><circle cx="50" cy="50" r="45" class="stroke-slate-300 stroke-2" /><circle cx="50" cy="50" r="25" class="stroke-slate-300 stroke-2" /><path d="M 50 15 A 35 35 0 0 1 85 50" class="stroke-blue-500 stroke-[1.5]" stroke-dasharray="4,4" /><polygon points="80,40 85,50 90,40" fill="#3b82f6" class="stroke-none" /></svg>
               <svg v-else-if="currentTask?.guide === 'bounded-circle-ccw'" width="100" height="100" viewBox="0 0 100 100" class="stroke-slate-800 fill-none"><circle cx="50" cy="50" r="45" class="stroke-slate-300 stroke-2" /><circle cx="50" cy="50" r="25" class="stroke-slate-300 stroke-2" /><path d="M 50 15 A 35 35 0 0 0 15 50" class="stroke-blue-500 stroke-[1.5]" stroke-dasharray="4,4" /><polygon points="10,40 15,50 20,40" fill="#3b82f6" class="stroke-none" /></svg>
-              <svg v-else-if="currentTask?.guide === 'clock-draw'" width="80" height="80" viewBox="0 0 100 100" class="stroke-slate-800 fill-none stroke-[1.5]"><circle cx="50" cy="50" r="40" class="stroke-slate-400" stroke-dasharray="4,4" /><circle cx="50" cy="50" r="3" class="fill-slate-800" /><line x1="50" y1="50" x2="35" y2="25" class="stroke-slate-800 stroke-2" /><line x1="50" y1="50" x2="70" y2="40" class="stroke-slate-800 stroke-2" /></svg>
+              <svg v-else-if="currentTask?.guide === 'clock-draw'" width="80" height="80" viewBox="0 0 100 100" class="stroke-slate-800 fill-none stroke-[1.5]"><circle cx="50" cy="50" r="40" class="stroke-slate-600" stroke-width="2" /><circle cx="50" cy="50" r="3" class="fill-slate-800" /><line x1="50" y1="50" x2="35" y2="25" class="stroke-slate-800 stroke-2" /><line x1="50" y1="50" x2="70" y2="40" class="stroke-slate-800 stroke-2" /><text x="50" y="22" font-size="10" class="fill-slate-600 stroke-none" text-anchor="middle">12</text><text x="80" y="54" font-size="10" class="fill-slate-600 stroke-none" text-anchor="middle">3</text></svg>
               <svg v-else-if="currentTask?.guide === 'house-copy'" width="140" height="140" viewBox="0 0 100 100" class="stroke-slate-800 fill-none stroke-2"><path d="M20,50 L50,20 L80,50 Z" /><path d="M50,20 L80,10 L100,30 L80,50" /><path d="M80,10 L50,20" /><rect x="20" y="50" width="60" height="40" /><path d="M80,50 L100,30 L100,70 L80,90 Z" /><rect x="42" y="70" width="16" height="20" /><rect x="30" y="58" width="10" height="10" /><rect x="60" y="58" width="10" height="10" /></svg>
-              <svg v-else-if="currentTask?.guide === 'free-spiral'" width="100" height="100" viewBox="0 0 100 100" class="stroke-blue-500 fill-none stroke-2"><path d="M50,50 m0,-5 a5,5 0 1,1 0,10 a10,10 0 1,1 0,-20 a15,15 0 1,1 0,30 a20,20 0 1,1 0,-40" stroke-dasharray="4,4"/><circle cx="50" cy="50" r="4" fill="#ef4444" class="stroke-none"/></svg>
+              
+              <svg v-else-if="currentTask?.guide === 'free-spiral'" width="100" height="100" viewBox="0 0 100 100" class="stroke-blue-500 fill-none stroke-2">
+                <circle cx="50" cy="50" r="45" class="stroke-slate-300 stroke-1" stroke-dasharray="4,4" />
+                <path d="M50,50 m0,-5 a5,5 0 1,1 0,10 a10,10 0 1,1 0,-20 a15,15 0 1,1 0,30 a20,20 0 1,1 0,-40" stroke-dasharray="4,4"/>
+                <circle cx="50" cy="50" r="4" fill="#ef4444" class="stroke-none"/>
+              </svg>
+              
+              <svg v-else-if="currentTask?.guide === 'spiral-dynamic'" width="100" height="100" viewBox="0 0 100 100" class="stroke-slate-400 fill-none stroke-1"><path d="M50,50 m0,-5 a5,5 0 1,1 0,10 a10,10 0 1,1 0,-20 a15,15 0 1,1 0,30 a20,20 0 1,1 0,-40" stroke-dasharray="2,2"/><circle cx="30" cy="50" r="8" class="stroke-blue-500 stroke-2"/><circle cx="30" cy="50" r="2" class="stroke-none fill-blue-500"/></svg>
               <svg v-else-if="currentTask?.guide === 'tmt-a'" width="100" height="100" viewBox="0 0 100 100" class="stroke-slate-800 fill-none stroke-2"><circle cx="30" cy="30" r="12"/><text x="30" y="35" font-size="12" class="fill-slate-800 stroke-none" text-anchor="middle">1</text><circle cx="70" cy="50" r="12"/><text x="70" y="55" font-size="12" class="fill-slate-800 stroke-none" text-anchor="middle">2</text><circle cx="40" cy="80" r="12"/><text x="40" y="85" font-size="12" class="fill-slate-800 stroke-none" text-anchor="middle">3</text><path d="M 40,36 L 62,45" class="stroke-blue-500 stroke-[1.5]" stroke-dasharray="4,4" /><path d="M 64,60 L 48,74" class="stroke-blue-500 stroke-[1.5]" stroke-dasharray="4,4" /></svg>
               <div v-else class="text-slate-300"><PenTool class="w-16 h-16" /></div>
             </div>
             <div class="w-full"><h3 class="text-lg font-bold text-slate-800 mb-2">{{ currentTask?.name }}</h3><p class="text-sm text-slate-600 leading-relaxed whitespace-pre-wrap">{{ currentTask?.desc }}</p></div>
           </div>
         </div>
+        
         <div class="flex-1 relative h-full bg-white">
           <canvas ref="canvasRef" style="cursor: none !important;" class="block touch-none w-full h-full relative z-10" @pointerdown="startDraw" @pointermove="handleDraw" @pointerleave="clearCursor"></canvas>
           <canvas ref="cursorCanvasRef" class="absolute top-0 left-0 w-full h-full pointer-events-none z-20"></canvas>
