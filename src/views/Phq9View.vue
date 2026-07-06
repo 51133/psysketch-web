@@ -14,7 +14,7 @@ const questions = [
   { id: 4, text: "感觉疲倦或没有活力" },
   { id: 5, text: "食欲不振或吃太多" },
   { id: 6, text: "觉得自己很糟或觉得自己是个失败者，或让自己或家人失望" },
-  { id: 7, text: "对事物专注有困难，例如阅读报纸或看电视时" },
+  { id: 7, text: "对事情专注有困难，例如阅读报纸或看电视时" },
   { id: 8, text: "动作或说话速度缓慢到别人已经察觉；或正好相反，烦躁或坐立不安、动来动去的情况比平常更严重" },
   { id: 9, text: "有不如死掉或用某种方式伤害自己的念头" },
 ];
@@ -44,6 +44,7 @@ const submitPhq9 = () => {
 
   const totalScore = answers.value.reduce((sum, current) => sum + (current === -1 ? 0 : current), 0);
   store.phq9Score = totalScore;
+  store.phq9Answers = [...answers.value];
   console.log("PHQ-9 得分:", totalScore, store.getPhq9Severity(totalScore));
   
   router.push('/task');
@@ -65,9 +66,9 @@ const devSkip = () => {
       <div class="bg-blue-600 p-6 text-white shrink-0">
         <div class="flex items-center gap-3 mb-2">
           <ClipboardList class="w-8 h-8" />
-          <h1 class="text-2xl font-bold">PHQ-9 抑郁症筛查量表</h1>
+          <h1 class="text-2xl font-bold">患者健康问卷 PHQ-9</h1>
         </div>
-        <p class="opacity-90 text-sm">请根据<span class="font-bold underline">过去两周</span>的情况选择。</p>
+        <p class="opacity-90 text-sm">请根据<span class="font-bold underline">过去两周</span>受到以下问题困扰的频率选择，结果仅作为研究记录。</p>
         
         <div class="mt-4 w-full bg-blue-800/50 rounded-full h-2">
           <div class="bg-white h-2 rounded-full transition-all duration-300" :style="{ width: progress + '%' }"></div>

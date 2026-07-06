@@ -11,24 +11,7 @@ export interface PenSensorFrame {
 export type PenConnectionState = 'idle' | 'scanning' | 'connecting' | 'connected' | 'disconnected'
 
 const PEN_DEVICE_NAME = 'GX-PD001'
-const CMD_DATA_UPLOAD = 0x01
 const CMD_START_STOP = 0x02
-
-// ── CRC-8 (poly 0x07, init 0x00) ──
-function crc8(data: Uint8Array): number {
-  let crc = 0x00
-  for (const byte of data) {
-    crc ^= byte
-    for (let i = 0; i < 8; i++) {
-      if (crc & 0x80) {
-        crc = ((crc << 1) ^ 0x07) & 0xFF
-      } else {
-        crc = (crc << 1) & 0xFF
-      }
-    }
-  }
-  return crc
-}
 
 function buildStartStopFrame(start: boolean): Uint8Array {
   const frame = new Uint8Array(7)

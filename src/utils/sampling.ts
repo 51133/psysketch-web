@@ -21,7 +21,7 @@ export function resamplePath(points: Point[], frequency: number = 100): Point[] 
   let currentIndex = 1;
 
   for (let t = startTime; t <= endTime; t += interval) {
-    while (currentIndex < points.length - 1 && points[currentIndex].t < t) {
+    while (currentIndex < points.length - 1 && points[currentIndex]!.t < t) {
       currentIndex++;
     }
 

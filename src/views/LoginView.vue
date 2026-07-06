@@ -47,7 +47,7 @@ const startExperiment = () => {
           <Activity class="w-12 h-12 text-blue-600" />
         </div>
         <h1 class="text-3xl font-bold text-slate-800 tracking-tight">PsySketch</h1>
-        <p class="text-slate-500 mt-2 text-sm font-medium">多模态手写行为情绪检测系统</p>
+        <p class="text-slate-500 mt-2 text-sm font-medium">多模态手写精神运动采集系统</p>
       </div>
 
       <!-- ═══ 实验前准备说明 ═══ -->
@@ -64,7 +64,7 @@ const startExperiment = () => {
           </li>
           <li class="flex items-start gap-1.5">
             <span class="font-bold text-blue-500 shrink-0">③</span>
-            <span>进入 PHQ-9 情绪量表 → 手写实验任务 → 自动导出数据</span>
+            <span>进入 PHQ-9 量表 → 手写/绘图任务 → 自动导出数据</span>
           </li>
         </ol>
       </div>
