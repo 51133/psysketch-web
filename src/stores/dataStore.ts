@@ -1,5 +1,8 @@
 import { defineStore } from 'pinia';
 import { ref } from 'vue';
+import { Capacitor } from '@capacitor/core';
+import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
 
 export const useDataStore = defineStore('data', () => {
   const subjectId = ref('');
@@ -78,7 +81,7 @@ export const useDataStore = defineStore('data', () => {
     };
   }
 
-  function exportAllData() {
+  async function exportAllData() {
     if (drawings.value.length === 0 && Object.keys(penDataMap.value).length === 0) {
       return alert("数据为空，请先完成实验！");
     }
@@ -162,8 +165,54 @@ export const useDataStore = defineStore('data', () => {
     }
 
     const fileName = `${subjectId.value || 'Subject'}_PerfectAlignedData_${dateStr}.csv`;
-    downloadFile(megaCsv, fileName);
-    setTimeout(() => { alert("实验完成！多模态绝对时序同源数据已成功导出！"); }, 300);
+    try {
+      const savedTo = await saveCsvFile(megaCsv, fileName);
+      setTimeout(() => { alert(`实验完成！数据已保存：\n${savedTo}`); }, 300);
+      await shareCsvFile(fileName, savedTo);
+    } catch (err: any) {
+      console.error('[Export] 文件保存失败，回退到浏览器下载', err);
+      downloadFile(megaCsv, fileName);
+      setTimeout(() => { alert(`实验完成！文件系统保存失败，已尝试浏览器下载。\n${err?.message || err}`); }, 300);
+    }
+  }
+
+  async function saveCsvFile(content: string, filename: string): Promise<string> {
+    if (!Capacitor.isNativePlatform()) {
+      downloadFile(content, filename);
+      return `浏览器下载目录/${filename}`;
+    }
+
+    const path = `PsySketchExports/${filename}`;
+    await Filesystem.writeFile({
+      path,
+      data: "\uFEFF" + content,
+      directory: Directory.Documents,
+      encoding: Encoding.UTF8,
+      recursive: true,
+    });
+
+    const uri = await Filesystem.getUri({
+      path,
+      directory: Directory.Documents,
+    });
+    return uri.uri || `Documents/${path}`;
+  }
+
+  async function shareCsvFile(filename: string, uri: string) {
+    if (!Capacitor.isNativePlatform()) return;
+
+    try {
+      const canShare = await Share.canShare();
+      if (!canShare.value) return;
+      await Share.share({
+        title: 'PsySketch实验数据',
+        text: `导出实验数据：${filename}`,
+        files: [uri],
+        dialogTitle: '分享或保存实验CSV数据',
+      });
+    } catch (err) {
+      console.warn('[Export] 分享面板打开失败，文件仍已保存', err);
+    }
   }
 
   function downloadFile(content: string, filename: string) {

@@ -22,8 +22,7 @@ const currentTaskStartTime = ref(0);
 
 // ===== 智能笔 BLE =====
 const penState = ref<PenConnectionState>(penBle.state);
-const penFrames = ref<PenSensorFrame[]>([]);
-const penFrameCount = ref(0);
+let penFrames: PenSensorFrame[] = [];
 const penDeviceName = ref('');
 const latestFrame = ref<PenSensorFrame | null>(null);
 const penCollectionActive = ref(false);
@@ -34,6 +33,8 @@ const writingCountdown = ref(0);
 let writingTaskTimer: any = null;
 const penPressPhase = ref<'press' | 'relax'>('press');
 let penPressCycleTimer: any = null;
+const PEN_STOP_DRAIN_MS = 60;
+let taskAdvanceInProgress = false;
 
 type TaskKind = 'pen-collect' | 'writing' | 'drawing';
 type TaskGuide = 'pen-tremor' | 'pen-press' | 'pen-sustained' | 'tap-sync' | 'mergl-circles' | 'mergl-bimanual-circles' | 'fitts-aiming' | 'trail-making' | 'polyline-trace' | 'line-copy-literature' | 'simple-figure-copy' | 'complex-figure-copy' | 'rotation-copy' | 'sdst' | 'llee' | 'loop-scaling' | 'simple-lines' | 'spiral-trace' | 'free-spiral' | 'pentagon-copy' | 'bounded-circle-cw' | 'bounded-circle-ccw';
@@ -225,21 +226,16 @@ async function disconnectPen() {
 
 penBle.onStateChange((s) => { penState.value = s; });
 
-let expectedPenTime = 0;
 penBle.onFrame((frame) => {
-  const currentTs = frame.timestamp;
-  if (penFrames.value.length === 0) {
-    expectedPenTime = currentTs; 
-  } else {
-    expectedPenTime += 10; 
-    if (Math.abs(currentTs - expectedPenTime) > 500) expectedPenTime = currentTs;
+  if (!penCollectionActive.value) return;
+  penFrames.push(frame);
+  if (taskPhase.value === 'pen-collect') {
+    latestFrame.value = frame;
   }
-  frame.timestamp = expectedPenTime;
-  penFrames.value.push(frame); penFrameCount.value++; latestFrame.value = frame;
 });
 
 async function startPenCollection() {
-  penFrames.value = []; penFrameCount.value = 0; latestFrame.value = null; expectedPenTime = 0; 
+  penFrames = []; latestFrame.value = null;
   try { await penBle.startCollection(); penCollectionActive.value = true; } catch {}
 }
 
@@ -247,9 +243,13 @@ async function stopPenCollection() {
   penCollectionActive.value = false; try { await penBle.stopCollection(); } catch {}
 }
 
+function delay(ms: number) {
+  return new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+}
+
 function snapshotPenData(taskId: string, metadata: any = {}) {
-  if (penFrames.value.length > 0) store.savePenData(taskId, [...penFrames.value], currentTaskStartTime.value, metadata);
-  penFrames.value = []; penFrameCount.value = 0;
+  if (penFrames.length > 0) store.savePenData(taskId, [...penFrames], currentTaskStartTime.value, metadata);
+  penFrames = [];
 }
 
 function getTaskRunInfo() {
@@ -362,11 +362,16 @@ const enterWritingPhase = async () => {
 };
 
 const nextTask = async (force = false) => {
-  if (!force && taskPhase.value === 'writing' && points.value.length < 5) return alert('请至少记录一些书写轨迹再继续');
+  if (taskAdvanceInProgress) return;
+  const touchPointCount = points.value.filter((point) => (point.p || 0) > 0).length;
+  if (!force && taskPhase.value === 'writing' && touchPointCount < 5) return alert('请至少记录一些书写轨迹再继续');
+  taskAdvanceInProgress = true;
   if (currentTask.value && taskPhase.value === 'writing') {
     const run = getTaskRunInfo();
     const metadata = currentTask.value!.guide === 'sdst' ? { ...run, sdstItems: sdstItems.value } : run;
     store.saveDrawing(run.taskRunId, points.value, currentTaskStartTime.value, metadata);
+    await stopPenCollection();
+    await delay(PEN_STOP_DRAIN_MS);
     snapshotPenData(run.taskRunId, metadata);
   }
   points.value = [];
@@ -377,17 +382,28 @@ const nextTask = async (force = false) => {
   if (currentTrial.value < currentTask.value!.trials) { 
     currentTrial.value++; clearCanvas(); 
     currentTaskStartTime.value = performance.now();
+    if (penState.value === 'connected') await startPenCollection();
     startWritingTaskTimer();
+    taskAdvanceInProgress = false;
   } 
-  else { await stopPenCollection(); moveToNextTask(); }
+  else {
+    moveToNextTask();
+    taskAdvanceInProgress = false;
+  }
 };
 
 const finishPenTask = async () => {
-  if (currentTask.value?.guide === 'pen-press' && penFrames.value.length > 0) {
-    gripMvcPeak.value = Math.max(...penFrames.value.map((f) => Math.max(f.pr1, f.pr2, f.pr3)));
+  if (taskAdvanceInProgress) return;
+  taskAdvanceInProgress = true;
+  if (currentTask.value?.guide === 'pen-press' && penFrames.length > 0) {
+    gripMvcPeak.value = Math.max(...penFrames.map((f) => Math.max(f.pr1, f.pr2, f.pr3)));
   }
   const run = getTaskRunInfo();
-  snapshotPenData(run.taskRunId, run); await stopPenCollection(); moveToNextTask();
+  await stopPenCollection();
+  await delay(PEN_STOP_DRAIN_MS);
+  snapshotPenData(run.taskRunId, run);
+  moveToNextTask();
+  taskAdvanceInProgress = false;
 };
 
 const moveToNextTask = () => {
@@ -914,12 +930,13 @@ const handleDraw = (e: PointerEvent) => {
       ctx?.beginPath();
       return;
     }
-    updateVirtualCursor(cx, cy);
     if (p <= 0) {
+      updateVirtualCursor(cx, cy);
       ctx?.beginPath();
       ctx?.moveTo(cx, cy);
       return;
     }
+    updateVirtualCursor(cx, cy);
     if (isFixedResponseBoxGuide(currentTask.value?.guide) && !isInsideBox(cx, cy, responseBox)) {
       ctx?.beginPath();
       return;
@@ -1000,43 +1017,34 @@ const clearCursor = () => {
 const clearCanvas = () => {
   if (!canvasRef.value || !ctx) return;
   resetPointerState();
-  points.value = []; penFrames.value = []; penFrameCount.value = 0; drawTemplateBase();
+  points.value = []; penFrames = []; drawTemplateBase();
 };
 </script>
 
 <template>
   <div class="relative h-full w-full bg-white overflow-hidden flex flex-col">
-    <div class="w-full px-6 py-4 flex items-center justify-between gap-4 z-30 bg-white/95 backdrop-blur border-b border-slate-200 shadow-sm shrink-0">
-      <div class="flex items-center gap-4">
+    <div class="w-full min-h-[72px] px-5 py-3 flex items-center justify-between gap-3 z-30 bg-white/95 backdrop-blur border-b border-slate-200 shadow-sm shrink-0">
+      <div class="flex items-center gap-3 min-w-0">
         <div class="relative flex items-center justify-center"><svg class="w-10 h-10 transform -rotate-90"><circle cx="20" cy="20" r="16" stroke="currentColor" stroke-width="4" fill="transparent" class="text-slate-200" /><circle cx="20" cy="20" r="16" stroke="currentColor" stroke-width="4" fill="transparent" :stroke-dasharray="100" :stroke-dashoffset="100 - progress" class="text-blue-600 transition-all duration-500" /></svg><span class="absolute text-[10px] font-bold text-blue-700">{{ progress }}%</span></div>
-        <div><h2 class="text-sm font-bold text-slate-700">{{ currentTask?.name }}</h2><p class="text-xs text-slate-400">受试者: {{ store.subjectId }}<span v-if="currentTask?.guide === 'tap-sync' && taskPhase === 'writing'"> · 点击 {{ tapSyncHitCount }}/{{ TAP_SYNC_REQUIRED }}</span><span v-if="writingCountdown > 0"> · 剩余 {{ writingCountdown }} 秒</span></p></div>
+        <div class="min-w-0"><h2 class="text-sm font-bold text-slate-700 truncate">{{ currentTask?.name }}</h2><p class="text-xs text-slate-400 whitespace-nowrap">受试者: {{ store.subjectId }}<span v-if="currentTask?.guide === 'tap-sync' && taskPhase === 'writing'"> · 点击 {{ tapSyncHitCount }}/{{ TAP_SYNC_REQUIRED }}</span><span v-if="writingCountdown > 0"> · 剩余 {{ writingCountdown }} 秒</span></p></div>
       </div>
-      <div class="flex items-center gap-3 ml-auto">
-        <div v-if="writingCountdown > 0" class="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-900 text-white font-mono text-sm">
+      <div class="flex items-center gap-2 ml-auto shrink-0">
+        <div v-if="writingCountdown > 0" class="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-900 text-white font-mono text-sm whitespace-nowrap">
           <Timer class="w-4 h-4 text-blue-300" />
           <span>{{ writingCountdown }}s</span>
         </div>
-        <div v-if="currentTask?.guide === 'tap-sync' && taskPhase === 'writing'" class="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-red-50 text-red-700 font-mono text-sm border border-red-100">
+        <div v-if="currentTask?.guide === 'tap-sync' && taskPhase === 'writing'" class="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-red-50 text-red-700 font-mono text-sm border border-red-100 whitespace-nowrap">
           <span>{{ tapSyncHitCount }}/{{ TAP_SYNC_REQUIRED }}</span>
         </div>
-        <div v-if="penState === 'connected' && penCollectionActive" class="flex items-center gap-1.5 text-xs font-mono px-2 py-1 rounded-full text-green-600 bg-green-50"><span class="w-1.5 h-1.5 rounded-full bg-green-500 animate-pulse"></span>{{ penFrameCount }} 帧</div>
-        <button v-if="penState === 'idle' || penState === 'disconnected'" @click="connectPen" class="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-200 text-slate-600 rounded-full hover:bg-slate-50 text-xs transition-colors"><Bluetooth class="w-3.5 h-3.5" /><span>连接智能笔</span></button>
-        <button v-else-if="penState === 'scanning' || penState === 'connecting'" disabled class="flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 border border-blue-200 text-blue-600 rounded-full text-xs"><BluetoothSearching class="w-3.5 h-3.5 animate-pulse" /><span>{{ penState === 'scanning' ? '扫描中...' : '连接中...' }}</span></button>
-        <button v-else @click="disconnectPen" class="flex items-center gap-1.5 px-3 py-1.5 bg-green-50 border border-green-300 text-green-700 rounded-full hover:bg-green-100 text-xs transition-colors"><BluetoothConnected class="w-3.5 h-3.5" /><span>{{ penDeviceName || '已连接' }}</span><WifiOff class="w-3 h-3 ml-0.5 opacity-60" /></button>
+        <button v-if="penState === 'idle' || penState === 'disconnected'" @click="connectPen" class="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-200 text-slate-600 rounded-full hover:bg-slate-50 text-xs transition-colors whitespace-nowrap"><Bluetooth class="w-3.5 h-3.5" /><span>连接智能笔</span></button>
+        <button v-else-if="penState === 'scanning' || penState === 'connecting'" disabled class="flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 border border-blue-200 text-blue-600 rounded-full text-xs whitespace-nowrap"><BluetoothSearching class="w-3.5 h-3.5 animate-pulse" /><span>{{ penState === 'scanning' ? '扫描中...' : '连接中...' }}</span></button>
+        <button v-else @click="disconnectPen" class="flex items-center gap-1.5 px-3 py-1.5 bg-green-50 border border-green-300 text-green-700 rounded-full hover:bg-green-100 text-xs transition-colors whitespace-nowrap"><BluetoothConnected class="w-3.5 h-3.5" /><span>{{ penDeviceName || '已连接' }}</span><WifiOff class="w-3 h-3 ml-0.5 opacity-60" /></button>
         <template v-if="taskPhase === 'writing'">
-          <button @click="clearCanvas" class="flex items-center gap-2 px-5 py-2 bg-white border border-slate-200 text-slate-600 rounded-full hover:bg-slate-50 text-sm transition-colors"><RotateCcw class="w-4 h-4" /><span>重画</span></button>
-          <button @click="nextTask()" class="flex items-center gap-2 px-6 py-2 bg-blue-600 text-white rounded-full font-bold hover:bg-blue-700 text-sm transition-colors shadow-md"><span>{{ currentTaskIndex === tasks.length - 1 && currentTrial === currentTask!.trials ? '完成采集' : (currentTrial < currentTask!.trials ? `第 ${currentTrial+1} 次` : '下一项') }}</span><ArrowRight v-if="currentTaskIndex < tasks.length - 1 || currentTrial < currentTask!.trials" class="w-4 h-4" /><CheckCircle2 v-else class="w-4 h-4" /></button>
+          <button @click="clearCanvas" class="flex items-center gap-1.5 px-4 py-2 bg-white border border-slate-200 text-slate-600 rounded-full hover:bg-slate-50 text-sm transition-colors whitespace-nowrap"><RotateCcw class="w-4 h-4" /><span>重画</span></button>
+          <button @click="nextTask()" class="flex items-center gap-1.5 px-5 py-2 bg-blue-600 text-white rounded-full font-bold hover:bg-blue-700 text-sm transition-colors shadow-md whitespace-nowrap"><span>{{ currentTaskIndex === tasks.length - 1 && currentTrial === currentTask!.trials ? '完成采集' : (currentTrial < currentTask!.trials ? `第 ${currentTrial+1} 次` : '下一项') }}</span><ArrowRight v-if="currentTaskIndex < tasks.length - 1 || currentTrial < currentTask!.trials" class="w-4 h-4 shrink-0" /><CheckCircle2 v-else class="w-4 h-4 shrink-0" /></button>
         </template>
-        <button v-if="taskPhase === 'pen-collect' || taskPhase === 'writing'" @click="forceSkip" class="flex items-center gap-1.5 px-3 py-2 bg-slate-100 border border-slate-200 text-slate-500 rounded-full hover:bg-slate-200 text-xs font-bold transition-colors"><FastForward class="w-3.5 h-3.5" />跳过</button>
+        <button v-if="taskPhase === 'pen-collect' || taskPhase === 'writing'" @click="forceSkip" class="flex items-center gap-1.5 px-3 py-2 bg-slate-100 border border-slate-200 text-slate-500 rounded-full hover:bg-slate-200 text-xs font-bold transition-colors whitespace-nowrap"><FastForward class="w-3.5 h-3.5 shrink-0" />跳过</button>
       </div>
-    </div>
-    <div v-if="penCollectionActive && latestFrame" class="w-full px-6 py-2 bg-slate-900 text-green-400 font-mono text-[11px] flex items-center gap-6 overflow-x-auto shrink-0 border-b border-slate-700">
-      <span class="text-white/60 whitespace-nowrap">LIVE</span>
-      <span>压阻: <b>{{ latestFrame.pr1.toFixed(3) }}</b>/<b>{{ latestFrame.pr2.toFixed(3) }}</b>/<b>{{ latestFrame.pr3.toFixed(3) }}</b> V</span>
-      <span>压电: <b>{{ latestFrame.pe1.toFixed(3) }}</b>/<b>{{ latestFrame.pe2.toFixed(3) }}</b>/<b>{{ latestFrame.pe3.toFixed(3) }}</b> V</span>
-      <span>角度: <b>{{ latestFrame.angleX }}</b>/<b>{{ latestFrame.angleY }}</b>/<b>{{ latestFrame.angleZ }}</b>°</span>
-      <span>加速度: <b>{{ latestFrame.accelX }}</b>/<b>{{ latestFrame.accelY }}</b>/<b>{{ latestFrame.accelZ }}</b></span>
-      <span class="text-white/40 whitespace-nowrap">共 {{ penFrameCount }} 帧</span>
     </div>
     <div class="flex-1 relative w-full h-full flex overflow-hidden">
       <template v-if="taskPhase === 'ready'">

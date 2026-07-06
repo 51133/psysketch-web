@@ -30,6 +30,11 @@ async function disconnectPen() {
   penDeviceName.value = '';
 }
 
+function generateSubjectId() {
+  const now = new Date();
+  inputId.value = `P${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}`;
+}
+
 const startExperiment = () => {
   if (!inputId.value) return alert('请输入受试者编号！');
   store.subjectId = inputId.value;
@@ -95,7 +100,7 @@ const startExperiment = () => {
             </p>
             <p class="flex items-start gap-1">
               <span class="text-amber-500 shrink-0">•</span>
-              <span>点击下方按钮后，在系统弹窗中选择设备 <strong>GX-PD001</strong></span>
+              <span>安卓平板会自动搜索并连接 <strong>GX-PD001</strong>；浏览器模式才会弹出系统蓝牙选择框</span>
             </p>
           </div>
           <button @click="connectPen"
@@ -110,7 +115,7 @@ const startExperiment = () => {
           class="flex flex-col items-center gap-3 py-4">
           <div class="w-10 h-10 rounded-full border-4 border-blue-200 border-t-blue-600 animate-spin"></div>
           <p class="text-sm text-blue-600 font-medium">{{ penState === 'scanning' ? '正在搜索 GX-PD001 ...' : '正在建立连接 ...' }}</p>
-          <p class="text-xs text-slate-400">请在系统蓝牙弹窗中选择设备</p>
+          <p class="text-xs text-slate-400">安卓平板为自动连接模式，首次使用可能需要等待蓝牙权限授权</p>
         </div>
 
         <!-- 已连接 -->
@@ -143,9 +148,24 @@ const startExperiment = () => {
           <input
             v-model="inputId"
             type="text"
+            inputmode="text"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+            enterkeyhint="done"
             placeholder="请输入受试者编号 (如: P001)"
             class="w-full pl-12 pr-4 py-4 bg-white border border-slate-200 rounded-xl text-lg font-medium text-slate-700 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/50 transition-all"
           />
+        </div>
+        <div class="mt-3 flex items-center gap-2">
+          <button type="button" @click="generateSubjectId"
+            class="flex-1 py-2.5 px-3 rounded-lg bg-white border border-slate-200 text-slate-600 text-sm font-medium hover:bg-slate-50 whitespace-nowrap">
+            自动生成编号
+          </button>
+          <button type="button" @click="inputId = ''"
+            class="py-2.5 px-3 rounded-lg bg-white border border-slate-200 text-slate-500 text-sm font-medium hover:bg-slate-50 whitespace-nowrap">
+            清空
+          </button>
         </div>
       </div>
 

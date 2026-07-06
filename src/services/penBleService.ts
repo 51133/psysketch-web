@@ -1,5 +1,7 @@
 /// <reference types="web-bluetooth" />
 
+import { Capacitor } from '@capacitor/core'
+
 export interface PenSensorFrame {
   timestamp: number
   pr1: number; pr2: number; pr3: number
@@ -12,6 +14,22 @@ export type PenConnectionState = 'idle' | 'scanning' | 'connecting' | 'connected
 
 const PEN_DEVICE_NAME = 'GX-PD001'
 const CMD_START_STOP = 0x02
+
+type NativeListenerHandle = { remove: () => Promise<void> | void }
+
+type NativePenBlePlugin = {
+  isAvailable?: () => Promise<{ available: boolean }>
+  connect: (options?: { deviceName?: string }) => Promise<{ name?: string }>
+  startCollection: () => Promise<void>
+  stopCollection: () => Promise<void>
+  disconnect: () => Promise<void>
+  addListener: (eventName: string, listenerFunc: (event: any) => void) => Promise<NativeListenerHandle>
+}
+
+function getNativePenBle(): NativePenBlePlugin | null {
+  const plugins = (window as any)?.Capacitor?.Plugins
+  return plugins?.PenBle || null
+}
 
 function buildStartStopFrame(start: boolean): Uint8Array {
   const frame = new Uint8Array(7)
@@ -41,6 +59,20 @@ function parseDataFrame(view: DataView, byteOffset: number = 0): PenSensorFrame 
   }
 }
 
+function isFiniteFrame(frame: PenSensorFrame): boolean {
+  return Object.values(frame).every((value) => Number.isFinite(value));
+}
+
+function isPlausibleFrame(frame: PenSensorFrame): boolean {
+  const voltages = [frame.pr1, frame.pr2, frame.pr3, frame.pe1, frame.pe2, frame.pe3];
+  const angles = [frame.angleX, frame.angleY, frame.angleZ];
+  const accels = [frame.accelX, frame.accelY, frame.accelZ];
+  return isFiniteFrame(frame)
+    && voltages.every((value) => Math.abs(value) <= 10)
+    && angles.every((value) => Math.abs(value) <= 360)
+    && accels.every((value) => Math.abs(value) <= 32767);
+}
+
 export class PenBleService {
   private device: BluetoothDevice | null = null
   private server: BluetoothRemoteGATTServer | null = null
@@ -57,6 +89,9 @@ export class PenBleService {
   // 【修复2】防假死、防阻塞的软件阀门
   private isNotifying = false;
   private isCollecting = false;
+  private usingNative = false;
+  private nativeDataListener: NativeListenerHandle | null = null;
+  private nativeStateListener: NativeListenerHandle | null = null;
 
   get state(): PenConnectionState { return this._state }
   private setState(s: PenConnectionState) {
@@ -66,6 +101,23 @@ export class PenBleService {
   onFrame(fn: (frame: PenSensorFrame) => void) { this.frameCallback = fn }
 
   async connect(deviceName: string = PEN_DEVICE_NAME): Promise<string> {
+    const nativeBle = getNativePenBle();
+    if (Capacitor.isNativePlatform() && nativeBle) {
+      this.usingNative = true;
+      this.setState('scanning');
+      try {
+        await this.ensureNativeListeners(nativeBle);
+        this.setState('connecting');
+        const ret = await nativeBle.connect({ deviceName });
+        this.setState('connected');
+        return ret.name || deviceName;
+      } catch (err: any) {
+        this.setState('disconnected');
+        throw err;
+      }
+    }
+
+    this.usingNative = false;
     if (!('bluetooth' in navigator)) throw new Error('不支持 Web Bluetooth API')
     try {
       this.setState('scanning')
@@ -161,6 +213,7 @@ export class PenBleService {
               // 提取中间的 36 字节有效载荷 (索引 4 到 39)
               const payloadView = new DataView(new Uint8Array(frameBytes.slice(4, 40)).buffer);
               const frame = parseDataFrame(payloadView);
+              if (!isPlausibleFrame(frame)) continue;
               this.frameCallback?.(frame);
             } catch (err) {
               console.error("[PenBLE] 数据解析异常:", err);
@@ -189,6 +242,14 @@ export class PenBleService {
   }
 
   async startCollection(): Promise<void> {
+    if (this.usingNative) {
+      const nativeBle = getNativePenBle();
+      if (!nativeBle) throw new Error('原生BLE插件不可用');
+      this.isCollecting = true; this.byteBuffer = [];
+      await nativeBle.startCollection();
+      return;
+    }
+
     if (!this.txChar) throw new Error('未连接设备')
     this.isCollecting = true; this.byteBuffer = [];
 
@@ -214,6 +275,13 @@ export class PenBleService {
   }
 
   async stopCollection(): Promise<void> {
+    if (this.usingNative) {
+      this.isCollecting = false; this.byteBuffer = [];
+      const nativeBle = getNativePenBle();
+      if (nativeBle) await nativeBle.stopCollection();
+      return;
+    }
+
     if (!this.txChar) return
     this.isCollecting = false; this.byteBuffer = [];
     if (this.rxChar) { try { await this.writeCommand(buildStartStopFrame(false)) } catch {} }
@@ -221,6 +289,19 @@ export class PenBleService {
 
   async disconnect(): Promise<void> {
     this.isCollecting = false
+    if (this.usingNative) {
+      const nativeBle = getNativePenBle();
+      try { await nativeBle?.disconnect() } catch {}
+      try { await this.nativeDataListener?.remove() } catch {}
+      try { await this.nativeStateListener?.remove() } catch {}
+      this.nativeDataListener = null;
+      this.nativeStateListener = null;
+      this.usingNative = false;
+      this.byteBuffer = [];
+      this.setState('disconnected');
+      return;
+    }
+
     try { await this.stopCollection() } catch {}
     if (this.txChar && this.isNotifying) {
       try { await this.txChar.stopNotifications(); } catch {}
@@ -231,6 +312,30 @@ export class PenBleService {
     }
     this.device = null; this.server = null; this.txChar = null; this.rxChar = null;
     this.setState('disconnected')
+  }
+
+  private async ensureNativeListeners(nativeBle: NativePenBlePlugin) {
+    if (!this.nativeDataListener) {
+      this.nativeDataListener = await nativeBle.addListener('penBleData', (event: any) => {
+        if (!this.isCollecting) return;
+        if (Array.isArray(event?.bytesBatch)) {
+          event.bytesBatch.forEach((bytes: number[]) => {
+            if (Array.isArray(bytes)) this.byteBuffer.push(...bytes);
+          });
+        } else if (Array.isArray(event?.bytes)) {
+          this.byteBuffer.push(...event.bytes);
+        } else {
+          return;
+        }
+        if (this.byteBuffer.length > this.MAX_BUFFER) this.byteBuffer.splice(0, this.byteBuffer.length - this.MAX_BUFFER);
+        this.extractFrames();
+      });
+    }
+    if (!this.nativeStateListener) {
+      this.nativeStateListener = await nativeBle.addListener('penBleState', (event: any) => {
+        if (['connecting', 'connected', 'disconnected'].includes(event?.state)) this.setState(event.state);
+      });
+    }
   }
 }
 
